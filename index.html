@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>봉마감 시계</title>
+<meta name="claude:search" content="현재 시각을 크게 보여주는 조용한 탁상시계. 위에는 미국 주식 데이·프리·정규·애프터 시간이 한국 시간으로 나온다. 아래에 15분봉, 1시간봉, 4시간봉이 다음에 마감되는 시각이 작게 나온다. 마감 전에 소리로 알려주고, 마감 30초 전부터 정각까지 숫자가 연분홍에서 핫핑크로 물든다. 한국 시간 기준, 어두운 배경. 캔들 마감 시계, candle close clock.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="봉마감">
+<style>
+/* iOS 12 Safari에서도 열리도록 grid, flex gap, clamp, CSS 변수를 쓰지 않는다 */
+html { height: 100%; color-scheme: dark; background: #171310; }
+* { box-sizing: border-box; }
+body { height: 100%; margin: 0; display: flex; flex-direction: column; padding: 2.4vh 3vw; background: #171310; color: #f6f0e8;
+  font-family: "Helvetica Neue", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans CJK KR", sans-serif;
+  -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+button { -webkit-appearance: none; appearance: none; font: inherit; color: inherit; border: 0; margin: 0; padding: 0; background: transparent; cursor: pointer; border-radius: 0; touch-action: manipulation; }
+.f { cursor: pointer; }
+button:focus, .f:focus { outline: none; }
+button:focus-visible, .f:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+.num, body { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+</style>
+</head>
+<body>
+<style>
+#us { flex: none; text-align: center; color: #a89c8f; }
+#usnow { font-size: 24px; color: #f6f0e8; }
+#uslist { margin-top: 10px; font-size: 19px; }
+#uslist span { display: inline-block; margin: 0 13px 4px; white-space: nowrap; }
+#uslist .live { color: #f6f0e8; font-weight: 500; }
+#now { font-size: 24px; color: #a89c8f; }
+#face { flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center; }
+#big { font-weight: 300; line-height: 1.1; letter-spacing: -.02em; white-space: nowrap; }
+#two { display: flex; flex: none; justify-content: center; font-size: 24px; color: #a89c8f; margin-bottom: 3vh; }
+#two div { margin: 0 28px; text-align: center; }
+#two b { font-weight: 400; color: #f6f0e8; margin-left: 10px; }
+#big, #two b { transition: color 1s linear; }
+#gear { flex: none; align-self: center; height: 44px; padding: 0 20px; font-size: 16px; color: #a89c8f; }
+#panel { display: none; flex: none; padding-bottom: 8px; text-align: center; font-size: 17px; }
+#panel.open { display: block; }
+#panel div { margin-bottom: 10px; }
+#panel span { display: inline-block; min-width: 88px; color: #a89c8f; }
+#panel button { height: 44px; padding: 0 16px; margin: 0 3px; border-radius: 10px; background: #26201b; }
+#panel button[aria-pressed=true] { background: #f6f0e8; color: #171310; }
+@media (max-width: 800px) { #uslist { font-size: 17px; } #uslist span { margin: 0 6px 4px; } }
+@media (max-width: 640px) { #usnow { font-size: 18px; } #uslist { font-size: 15px; } #uslist span { margin: 0 7px 4px; } #now { font-size: 18px; } #two { display: block; font-size: 20px; } #two div { margin: 8px 0; } #panel { font-size: 15px; } #panel button { padding: 0 11px; } #panel span { min-width: 66px; } }
+</style>
+<div id="us"><div id="usnow"></div><div id="uslist"><span></span><span></span><span></span><span></span></div></div>
+<div id="face"><div id="now"></div><div id="big"></div></div>
+<div id="two"><div id="f0">15분봉<b></b></div><div id="f1">1시간봉<b></b></div><div id="f2">4시간봉<b></b></div></div>
+<div id="panel">
+  <div id="lead"><span>미리 알림</span><button data-m="1">1분 전</button><button data-m="3">3분 전</button><button data-m="5">5분 전</button></div>
+  <div id="on"><span>울릴 봉</span><button data-k="0">15분</button><button data-k="1">1시간</button><button data-k="2">4시간</button></div>
+  <div><button id="sound"></button></div>
+</div>
+<button id="gear" aria-expanded="false">설정</button>
+<script>
+(function () {
+  'use strict';
+  var MIN = 60000, KST = 9 * 60 * MIN;
+  // 4시간봉 경계는 UTC 0·4·8시… = 한국 시간 1·5·9·13·17·21시
+  var F = [{ len: 15 * MIN }, { len: 60 * MIN }, { len: 240 * MIN }];
+  var DAYS = ['일', '월', '화', '수', '목', '금', '토'];
+  var set = { lead: 1, sound: false, on: [true, true, true] };
+  var last = 0, closedUntil = [0, 0, 0], ctx = null;
+  function $(id) { return document.getElementById(id); }
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  function text(el, t) { if (el.textContent !== t) { el.textContent = t; } }
+
+  try {
+    var saved = JSON.parse(localStorage.getItem('candle-clock'));
+    if (saved && [1, 3, 5].indexOf(saved.lead) >= 0) { set.lead = saved.lead; }
+    if (saved && saved.on && saved.on.length === 3) { set.on = saved.on; }
+    if (saved) { set.sound = saved.sound === true; }
+  } catch (e) { /* 저장이 막혀도 시계는 돈다 */ }
+  function save() { try { localStorage.setItem('candle-clock', JSON.stringify(set)); } catch (e) { } }
+
+  /* ---- 소리: iOS는 화면을 누른 순간에만 소리를 켤 수 있다 ---- */
+  function wake() {
+    var A = window.AudioContext || window.webkitAudioContext;
+    if (!set.sound || !A) { return; }
+    if (!ctx) { ctx = new A(); ctx.onstatechange = controls; }
+    if (ctx.state !== 'running') { ctx.resume(); }
+  }
+  function beep(freq, at, len) {
+    var o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + at;
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.5, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    o.connect(g); g.connect(ctx.destination);
+    o.start(t); o.stop(t + len + 0.05);
+  }
+  // 울린 횟수로 봉을 구분한다: 15분 1번, 1시간 2번, 4시간 3번
+  function ring(k, closing) {
+    var n;
+    window.lastRing = (closing ? 'close' : 'warn') + k;
+    if (!set.sound || !ctx || ctx.state !== 'running') { return; }
+    for (n = 0; n <= k; n++) { beep(closing ? 1175 : 784, n * 0.32, closing ? 0.6 : 0.25); }
+  }
+
+  /* ---- 화면 ---- */
+  function controls() {
+    var b = document.querySelectorAll('#panel button'), n, m, k;
+    for (n = 0; n < b.length; n++) {
+      m = b[n].getAttribute('data-m'); k = b[n].getAttribute('data-k');
+      if (m) { b[n].setAttribute('aria-pressed', String(+m === set.lead)); }
+      if (k) { b[n].setAttribute('aria-pressed', String(set.on[+k])); }
+    }
+    $('sound').setAttribute('aria-pressed', String(set.sound));
+    text($('sound'), !set.sound ? '소리 꺼짐' : ctx && ctx.state === 'running' ? '소리 켜짐' : '화면을 한 번 누르면 소리가 켜져요');
+  }
+
+  // 마감 30초 전 연분홍 → 정각 핫핑크. p는 0(30초 전)~1(정각)
+  function pink(p) {
+    var a = [255, 209, 227], b = [255, 20, 147], c = [], n;
+    for (n = 0; n < 3; n++) { c.push(Math.round(a[n] + (b[n] - a[n]) * p)); }
+    return 'rgb(' + c.join(',') + ')';
+  }
+
+  function hm(d) { return two(d.getUTCHours()) + ':' + two(d.getUTCMinutes()); }
+
+  /* ---- 미국 주식 시간 ----
+     미국 동부시간(ET) 기준: 데이(야간 세션) 전날 21:00–04:00, 프리 –09:30, 정규 –16:00, 애프터 –20:00
+     데이 세션은 2026-12-06부터 나스닥·NYSE Arca 23시간 거래 기준. 휴장일 전날 밤에는 데이 세션이 없다.
+     휴장·조기 폐장일은 NYSE 공식 달력(2026–2028). 2029년 달력이 나오면 아래에 추가한다. */
+  var OFF = ' 20261225 20270101 20270118 20270215 20270326 20270531 20270618 20270705 20270906 20271125 20271224' +
+            ' 20280117 20280221 20280414 20280529 20280619 20280704 20280904 20281123 20281225 ';
+  var EARLY = ' 20261224 20271126 20280703 20281124 ';
+  var NAMES = ['데이', '프리', '정규', '애프터'], DAY = 24 * 60 * MIN;
+
+  function sunday(y, month, nth) { // 그 달의 n번째 일요일 0시
+    var first = new Date(Date.UTC(y, month, 1)).getUTCDay();
+    return Date.UTC(y, month, 1 + (7 - first) % 7 + (nth - 1) * 7);
+  }
+  // 동부시간 벽시계 값(UTC인 것처럼 적은 숫자) → 실제 시각. 서머타임: 3월 둘째 일요일 2시 ~ 11월 첫째 일요일 2시
+  function fromET(wall) {
+    var y = new Date(wall).getUTCFullYear();
+    var dst = wall >= sunday(y, 2, 2) + 120 * MIN && wall < sunday(y, 10, 1) + 120 * MIN;
+    return wall + (dst ? 4 : 5) * 60 * MIN;
+  }
+  // 지금 진행 중이거나 다음에 열릴 거래일의 세션 시각표
+  function usMarket(now) {
+    var d = Math.floor((now - 5 * 60 * MIN) / DAY) * DAY - DAY, n, t, key, wd, early, e, live, k;
+    for (n = 0; n < 12; n++, d += DAY) {
+      t = new Date(d); wd = t.getUTCDay();
+      key = ' ' + t.getUTCFullYear() + two(t.getUTCMonth() + 1) + two(t.getUTCDate()) + ' ';
+      if (wd === 0 || wd === 6 || OFF.indexOf(key) >= 0) { continue; }
+      early = EARLY.indexOf(key) >= 0;
+      e = [d - 180 * MIN, d + 240 * MIN, d + 570 * MIN, d + (early ? 780 : 960) * MIN, d + (early ? 1020 : 1200) * MIN];
+      for (k = 0; k < 5; k++) { e[k] = fromET(e[k]); }
+      if (now >= e[4]) { continue; }
+      live = -1;
+      for (k = 0; k < 4; k++) { if (now >= e[k] && now < e[k + 1]) { live = k; } }
+      return { edges: e, live: live, early: early };
+    }
+    return null;
+  }
+  window.usMarket = usMarket;
+
+  function drawUS(now) {
+    var m = usMarket(now), el = $('uslist').children, k, at, t;
+    if (!m) { text($('usnow'), ''); return; }
+    function kst(x) { return hm(new Date(x + KST)); }
+    if (m.live >= 0) { t = '미장 ' + ['데이마켓', '프리마켓', '정규장', '애프터마켓'][m.live] + ' · ' + kst(m.edges[m.live + 1]) + '까지'; }
+    else {
+      at = new Date(m.edges[0] + KST);
+      t = m.edges[0] - now <= 60 * MIN ? '미장 잠깐 쉼 · ' + hm(at) + ' 데이 시작'
+        : '미장 휴장 · ' + (at.getUTCMonth() + 1) + '/' + at.getUTCDate() + '(' + DAYS[at.getUTCDay()] + ') ' + hm(at) + ' 데이 시작';
+    }
+    text($('usnow'), t + (m.early ? ' · 조기 폐장일' : ''));
+    for (k = 0; k < 4; k++) {
+      text(el[k], NAMES[k] + ' ' + kst(m.edges[k]) + '–' + kst(m.edges[k + 1]));
+      if (el[k].className !== (k === m.live ? 'live' : '')) { el[k].className = k === m.live ? 'live' : ''; }
+    }
+  }
+
+  // 큰 숫자는 현재 시각, 아래는 각 봉이 다음에 마감되는 시각
+  function draw() {
+    var now = new Date().getTime(), k = new Date(now + KST), n, rem, tint, el;
+    text($('now'), (k.getUTCMonth() + 1) + '월 ' + k.getUTCDate() + '일 ' + DAYS[k.getUTCDay()] + '요일');
+    text($('big'), hm(k));
+    drawUS(now);
+    for (n = 0; n < 3; n++) {
+      rem = F[n].len - now % F[n].len;
+      // 정각의 핫핑크는 8초 유지한 뒤 원래 색으로 돌아간다
+      tint = now < closedUntil[n] ? pink(1) : rem <= 30000 ? pink(1 - rem / 30000) : '';
+      el = $('f' + n).querySelector('b');
+      // 막 마감된 동안에는 그 마감 시각을 그대로 보여준다
+      text(el, hm(new Date((now < closedUntil[n] ? now - now % F[n].len : now + rem) + KST)));
+      el.style.color = tint;
+      if (n === 0) { $('big').style.color = tint; }
+    }
+  }
+
+  function tick() {
+    var now = new Date().getTime(), n, a, b, warn = -1, closed = -1;
+    // 화면이 꺼졌다 켜진 경우(5초 이상 공백)에는 지나간 알림을 뒤늦게 울리지 않는다
+    if (last && now > last && now - last < 5000) {
+      for (n = 0; n < 3; n++) {
+        if (Math.floor(now / F[n].len) !== Math.floor(last / F[n].len)) {
+          closedUntil[n] = now + 8000;
+          if (set.on[n]) { closed = n; }
+        }
+        a = F[n].len - last % F[n].len; b = F[n].len - now % F[n].len;
+        if (a > set.lead * MIN && b <= set.lead * MIN && set.on[n]) { warn = n; }
+      }
+      if (closed >= 0) { ring(closed, true); } else if (warn >= 0) { ring(warn, false); }
+    }
+    last = now;
+    draw();
+  }
+
+  function fit() {
+    $('big').style.fontSize = Math.floor(Math.min(window.innerWidth * 0.33, ($('face').clientHeight - 40) * 0.8)) + 'px';
+  }
+
+  $('gear').addEventListener('click', function () {
+    var open = $('panel').className !== 'open';
+    $('panel').className = open ? 'open' : '';
+    $('gear').setAttribute('aria-expanded', String(open));
+    text($('gear'), open ? '닫기' : '설정');
+    fit();
+  }, false);
+  $('on').addEventListener('click', function (e) {
+    var k = e.target.getAttribute('data-k');
+    if (k) { set.on[+k] = !set.on[+k]; save(); controls(); }
+  }, false);
+  $('lead').addEventListener('click', function (e) {
+    var m = +e.target.getAttribute('data-m');
+    if (m) { set.lead = m; save(); controls(); draw(); }
+  }, false);
+  $('sound').addEventListener('click', function () {
+    // 저장된 '켜짐'인데 아직 잠겨 있으면, 이 누름은 끄기가 아니라 켜기다
+    if (!(set.sound && (!ctx || ctx.state !== 'running'))) { set.sound = !set.sound; }
+    save(); wake(); controls();
+    if (set.sound && ctx) { beep(784, 0.1, 0.25); }
+  }, false);
+  document.addEventListener('touchend', wake, false);
+  document.addEventListener('click', function (e) { if (e.target.id !== 'sound') { wake(); } }, false);
+  window.addEventListener('resize', fit, false);
+  window.addEventListener('orientationchange', function () { setTimeout(fit, 300); }, false);
+
+  controls(); tick(); fit();
+  setInterval(tick, 200);
+}());
+</script>
+</body>
+</html>
